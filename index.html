@@ -17,6 +17,8 @@ body{margin:0;display:grid;place-items:center;background:light-dark(#ffffff,#121
 .lock h1{margin:0 0 4px;font:700 28px/1.1 "Balsamiq Sans",system-ui,sans-serif}
 .lock p{margin:0 0 16px;color:light-dark(#585858,#a9a79d)}
 .lock label{display:block;font-weight:700;margin-bottom:6px}
+.lock .show{display:flex;align-items:center;gap:8px;font-weight:400;margin:10px 0 0;cursor:pointer;min-height:32px}
+.lock .show input{width:20px;height:20px;min-height:0;margin:0;accent-color:#2b78e4}
 .lock input{width:100%;font-size:16px;padding:10px 12px;border:2px solid light-dark(#111,#d9cf9c);border-radius:6px;background:transparent;color:inherit;min-height:46px}
 .lock button{margin-top:12px;width:100%;min-height:46px;border:2.5px solid #111;border-radius:6px;background:#ffe14a;color:#111;font:700 17px "Balsamiq Sans",system-ui,sans-serif;cursor:pointer}
 .lock button:disabled{opacity:.6;cursor:wait}
@@ -30,33 +32,37 @@ body{margin:0;display:grid;place-items:center;background:light-dark(#ffffff,#121
   <h1>Case Chart</h1>
   <p>This page is encrypted. Enter the password your team shared with you.</p>
   <label for="pw">Password</label>
-  <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+  <input id="pw" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus>
+  <label class="show"><input type="checkbox" id="show"> Show password</label>
   <button id="go" type="submit">Open</button>
   <div class="msg" id="msg" role="status" aria-live="polite"></div>
 </form>
 <script>
 {
-const SALT="ft7YERhTkVF1MqnQrG1WPQ==",ITER=600000;
-const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-const form=document.getElementById("lock"),msg=document.getElementById("msg"),go=document.getElementById("go");
-async function derive(pw){
-  const base=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
-  return crypto.subtle.deriveKey({name:"PBKDF2",salt:b64(SALT),iterations:ITER,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["decrypt"]);
-}
-async function decWith(key,url){
-  const r=await fetch(url,{cache:"force-cache"});
+const form=document.getElementById("lock"),msg=document.getElementById("msg"),go=document.getElementById("go"),pw=document.getElementById("pw");
+document.getElementById("show").addEventListener("change",e=>{pw.type=e.target.checked?"text":"password"});
+const fail=t=>{go.disabled=false;msg.className="msg err";msg.textContent=t};
+async function load(url,opt){
+  const r=await fetch(url,opt);
   if(!r.ok)throw new Error("fetch "+r.status);
-  const b=new Uint8Array(await r.arrayBuffer());
-  return crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},key,b.slice(12));
+  return new Uint8Array(await r.arrayBuffer());
 }
+const dec=(key,b)=>crypto.subtle.decrypt({name:"AES-GCM",iv:b.slice(0,12)},key,b.slice(12));
 form.addEventListener("submit",async e=>{
   e.preventDefault();
-  if(!window.crypto||!crypto.subtle){msg.className="msg err";msg.textContent="This browser cannot decrypt the page. Open it over https in a current browser.";return}
+  if(!window.crypto||!crypto.subtle){fail("This browser cannot decrypt the page. Open it over https in a current browser.");return}
   go.disabled=true;msg.className="msg";msg.textContent="Unlocking…";
-  let key,app;
-  try{key=await derive(document.getElementById("pw").value);app=JSON.parse(new TextDecoder().decode(await decWith(key,"app.enc")))}
-  catch(err){go.disabled=false;msg.className="msg err";msg.textContent=String(err).includes("fetch")?"Could not load the page data. Check your connection and try again.":"Wrong password.";return}
-  window.__dec=url=>decWith(key,url);
+  let raw,key,app;
+  try{raw=await load("app.enc?t="+Date.now(),{cache:"no-store"})}
+  catch(err){fail("Could not load the page data. Check your connection and try again.");return}
+  if(String.fromCharCode(...raw.slice(0,4))!=="CC2:"){fail("The page was updated. Reload this page and try again.");return}
+  const iter=new DataView(raw.buffer,raw.byteOffset).getUint32(4),salt=raw.slice(8,24);
+  try{
+    const base=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw.value.trim()),"PBKDF2",false,["deriveKey"]);
+    key=await crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:iter,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["decrypt"]);
+    app=JSON.parse(new TextDecoder().decode(await dec(key,raw.slice(24))));
+  }catch(err){fail("Wrong password. Check capital letters, or tick Show password to see what you typed.");return}
+  window.__dec=url=>load(url+"?v="+app.v).then(b=>dec(key,b));
   window.__TXT=app.txt;
   document.getElementById("lockcss").remove();
   const st=document.createElement("style");st.textContent=app.css;document.head.appendChild(st);
